@@ -8,16 +8,25 @@
    ===================================================================== */
 const SC_COVER = { w: 800, h: 500, samples: 120 };
 const SC_QUALITY = { draft: { samples: 160, bounces: 5, label: 'Draft' }, final: { samples: 700, bounces: 7, label: 'Final' } };
+/** IndexedDB: 'covers' = gallery cover per scheme; 'renders' = finished photoreal render per scheme × view (persists across visits). */
 const IDB = {
   db: null,
   open() {
     if (this.db || !window.indexedDB) return Promise.resolve(this.db);
-    return new Promise((res) => { try { const rq = indexedDB.open('hdb3d-showcase', 1); rq.onupgradeneeded = () => rq.result.createObjectStore('covers'); rq.onsuccess = () => { this.db = rq.result; res(this.db); }; rq.onerror = () => res(null); } catch { res(null); } });
+    return this._p ||= new Promise((res) => { try {
+      const rq = indexedDB.open('hdb3d-showcase', 2);
+      rq.onupgradeneeded = () => { for (const st of ['covers', 'renders']) if (!rq.result.objectStoreNames.contains(st)) rq.result.createObjectStore(st); };
+      rq.onsuccess = () => { this.db = rq.result; res(this.db); }; rq.onerror = () => res(null); rq.onblocked = () => res(null);
+    } catch { res(null); } });
   },
-  async get(k) { const db = await this.open(); if (!db) return null; return new Promise((res) => { try { const rq = db.transaction('covers').objectStore('covers').get(k); rq.onsuccess = () => res(rq.result || null); rq.onerror = () => res(null); } catch { res(null); } }); },
-  async put(k, v) { const db = await this.open(); if (!db) return; return new Promise((res) => { try { const tx = db.transaction('covers', 'readwrite'); tx.objectStore('covers').put(v, k); tx.oncomplete = () => res(); tx.onerror = () => res(); } catch { res(); } }); },
-  async clear() { const db = await this.open(); if (!db) return; return new Promise((res) => { try { const tx = db.transaction('covers', 'readwrite'); tx.objectStore('covers').clear(); tx.oncomplete = () => res(); tx.onerror = () => res(); } catch { res(); } }); },
+  async tx(store, mode, fn) { const db = await this.open(); if (!db) return null; return new Promise((res) => { try { const t = db.transaction(store, mode), rq = fn(t.objectStore(store)); t.oncomplete = () => res(rq?.result ?? null); t.onerror = t.onabort = () => res(null); } catch { res(null); } }); },
+  get(k, store = 'covers') { return this.tx(store, 'readonly', (o) => o.get(k)); },
+  put(k, v, store = 'covers') { return this.tx(store, 'readwrite', (o) => o.put(v, k)); },
+  clear(store = 'covers') { return this.tx(store, 'readwrite', (o) => o.clear()); },
+  all(store) { return this.tx(store, 'readonly', (o) => o.getAll()); },
 };
+const RENDER_VERSION = 1;                 // bump when the renderer changes → saved renders are re-made
+const Q_RANK = { draft: 1, final: 2 };
 const hashStr = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); };
 
 class Showcase {
@@ -32,7 +41,10 @@ class Showcase {
   /** What App.save() should persist while a preview is on screen. */
   persistState() { return this.saved ? { plan: this.saved.plan, design: this.saved.design } : null; }
   planKey() { return hashStr(JSON.stringify(this.app.state.plan.rooms) + JSON.stringify(this.app.state.plan.walls) + this.app.state.plan.wallHeight); }
-  coverKey(id, kind) { return `${id}|v${SHOWCASE_VERSION}|${this.saved ? hashStr(JSON.stringify(this.saved.plan.rooms) + JSON.stringify(this.saved.plan.walls) + this.saved.plan.wallHeight) : this.planKey()}|${kind}`; }
+  savedPlanKey() { return this.saved ? hashStr(JSON.stringify(this.saved.plan.rooms) + JSON.stringify(this.saved.plan.walls) + this.saved.plan.wallHeight) : this.planKey(); }
+  coverKey(id, kind) { return `${id}|v${SHOWCASE_VERSION}|${this.savedPlanKey()}|${kind}`; }
+  /** Saved-render key: scheme × view × scheme/renderer version × plan geometry (a different plan never shows a stale image). */
+  renderKey(id, shot) { return `${id}|${shot}|v${SHOWCASE_VERSION}.${RENDER_VERSION}|${this.savedPlanKey()}`; }
 
   /* ------------------------------------------------------------------ DOM */
   init() {
@@ -51,7 +63,7 @@ class Showcase {
       <main class="sc-gallery" id="scGallery"></main>
       <section class="sc-detail" id="scDetail" hidden>
         <div class="sc-stage-col">
-          <div class="sc-stage" id="scStage"><div class="sc-stage-ph" id="scStagePh"></div>
+          <div class="sc-stage" id="scStage"><div class="sc-stage-ph" id="scStagePh"></div><img id="scCached" class="sc-cached" alt="" hidden>
             <div class="sc-badge" id="scBadge"></div>
             <button class="sc-nav prev" id="scPrev" title="Previous design (←)">‹</button><button class="sc-nav next" id="scNext" title="Next design (→)">›</button>
           </div>
@@ -87,7 +99,8 @@ class Showcase {
         <h1>Fifteen ways to live in ninety-three square metres.</h1>
         <p class="sc-lede">Three collections, five complete interiors each, all designed for this flat's real plan. Every image is ray-traced on your device from the same 3D model you edit in the Designer, so what you see is what you can apply.</p>
         <div class="sc-develop"><span class="dot ${this.job ? 'live' : ''}"></span><span id="scDevText">${this.developText(done)}</span>
-          <button class="sc-link" id="scDevToggle">${this.autoDevelop ? 'Pause' : 'Develop photoreal covers'}</button>${done ? '<button class="sc-link" id="scDevReset">Re-render</button>' : ''}</div>
+          <button class="sc-link" id="scDevToggle">${this.autoDevelop ? 'Pause' : 'Develop photoreal covers'}</button></div>
+        <div class="sc-develop sc-store"><span id="scStore">Saved renders on this device: checking…</span><button class="sc-link" id="scClearAll" hidden>Clear saved renders</button></div>
       </section>
       ${cols.map((c) => `
       <section class="sc-col" data-col="${c.id}">
@@ -97,7 +110,12 @@ class Showcase {
       <footer class="sc-foot">All dimensions follow the traced floor plan (estimates). Furniture, finishes and lighting are design proposals. Renders are computer-generated on this device.</footer>`;
     $$('#scGallery [data-open]').forEach((b) => b.onclick = () => this.openDesign(b.dataset.open));
     $('#scDevToggle').onclick = () => { this.autoDevelop = !this.autoDevelop; try { localStorage.setItem('hdb3d.showcase.develop', this.autoDevelop ? '1' : '0'); } catch { /* private mode */ } this.renderGallery(); if (this.autoDevelop) this.kickCovers(); else this.cancelJob(); };
-    const rr = $('#scDevReset'); if (rr) rr.onclick = async () => { await IDB.clear(); for (const [k, v] of this.covers) if (v.kind === 'photo') this.covers.delete(k); this.renderGallery(); this.kickCovers(true); };
+    $('#scClearAll').onclick = async () => {
+      if (!confirm('Delete all saved photoreal renders and covers on this device? They will be ray-traced again when you next view them.')) return;
+      await IDB.clear('covers'); await IDB.clear('renders'); for (const [k, v] of [...this.covers]) if (v.kind === 'photo') { URL.revokeObjectURL(v.url); this.covers.delete(k); }
+      this.renderGallery(); this.kickCovers();
+    };
+    this.storageInfo();
   }
   developText(done) {
     if (!this.photo.supported()) return 'Live previews (this browser cannot run the ray tracer).';
@@ -134,7 +152,7 @@ class Showcase {
   close(restore = true) {
     const A = this.app; if (!this.active) return;
     if (this.mode === 'explore') this.backFromExplore(true);
-    this.cancelJob(); this.photo.stop(); this.wantPT = false;
+    this.cancelJob(); this.photo.stop(); this.wantPT = false; this.hideCached(); this._tok = (this._tok || 0) + 1;
     if (restore && this.previewId) A.restore(clone(this.saved));
     this.previewId = null; this.design = null; this.saved = null; this.mode = 'closed'; this.active = false;
     this.photoMode(false); this.returnCanvas();
@@ -158,8 +176,9 @@ class Showcase {
   }
   showGallery() {
     const A = this.app; this.mode = 'gallery'; this.photo.stop(); this.wantPT = false;
+    this.hideCached(); this._tok = (this._tok || 0) + 1;
     $('#scDetail').hidden = true; $('#scGallery').hidden = false; this.returnCanvas(); this.el.classList.remove('detail');
-    A.renderer.setPixelRatio(1); this.setHash('showcase'); $('#scClose').textContent = '← Designer';
+    A.renderer.setPixelRatio(1); this.setHash('showcase'); $('#scClose').textContent = '← Designer'; this.storageInfo();
     this.kickCovers();
   }
 
@@ -196,36 +215,87 @@ class Showcase {
     const W = Math.round(r.width), H = Math.round(r.width / 1.6);
     const sizeChanged = this._stageW !== W; this._stageW = W;
     this.app.renderer.setSize(W, H); this.shotCamera(this.shot, W, H);
-    if (restart || sizeChanged) this.startPhoto();
+    if (restart || (sizeChanged && !this.cached)) this.showOrTrace();
   }
-  async startPhoto() {
-    const A = this.app, tok = this._tok = (this._tok || 0) + 1, D = this.design;
-    this.wantPT = false; this.photo.stop(); this.rasterDirty = true; A.lighting.apply();
-    A.renderer.toneMappingExposure = 1;
+  /** Show the saved render of this view if it is good enough (same or better quality, ≥ 70 % of the stage's pixel width); otherwise trace. */
+  async showOrTrace(force = false) {
+    const tok = this._tok = (this._tok || 0) + 1, key = this.renderKey(this.previewId, this.shot);
+    this.wantPT = false;
+    const rec = force ? null : await IDB.get(key, 'renders');
+    if (tok !== this._tok || this.mode !== 'detail') return;
+    const cv = this.app.renderer.domElement;
+    if (rec && rec.blob && (Q_RANK[rec.quality] || 0) >= Q_RANK[this.quality] && rec.w >= cv.width * 0.7) return this.showCached(rec);
+    this.hideCached(); this.trace(tok);
+  }
+  showCached(rec) {
+    const img = $('#scCached'); if (this._cachedUrl) URL.revokeObjectURL(this._cachedUrl);
+    this._cachedUrl = URL.createObjectURL(rec.blob); img.src = this._cachedUrl; img.hidden = false; this.cached = rec; this.wantPT = false;
+    const d = new Date(rec.date).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+    this.badge(`Saved render · ${SC_QUALITY[rec.quality]?.label || rec.quality} · ${rec.samples} samples · ${d}`); this.syncRerender();
+  }
+  badge(t, warn) { const b = $('#scBadge'); if (b) { b.textContent = t; b.classList.toggle('warn', !!warn); } }
+  hideCached() { const img = $('#scCached'); if (img) img.hidden = true; this.cached = null; this.syncRerender(); }
+  syncRerender() { const b = $('#scRerender'); if (b) b.hidden = !this.cached; }
+  /** Trace the current view. Re-uses the uploaded scene when only the camera or quality changed (no BVH rebuild). */
+  trace(tok = this._tok) {
+    const A = this.app, D = this.design, Q = SC_QUALITY[this.quality], sceneKey = D.id + '|' + D.mood;
+    this._stored = false; A.renderer.toneMappingExposure = 1;
+    if (this.photo.ready && this.photo.scene && this.photo.sceneKey === sceneKey) {
+      this.photo.pt.bounces = Q.bounces; this.photo.pt.setCamera(this.cam); this.photo.pt.reset(); this.photo.exposureSet = false;
+      this.photo.target = Q.samples * (D.mood === 'dusk' ? 2 : 1); this.wantPT = true; this._lastN = -1; this.badge('Ray tracing…'); return;
+    }
+    this.startPhoto(tok);
+  }
+  async startPhoto(tok = this._tok) {
+    const A = this.app, D = this.design;
+    this.wantPT = false; this.photo.stop(); A.lighting.apply(); A.renderer.toneMappingExposure = 1;
     this.badge(this.photo.supported() ? 'Live preview · preparing the ray tracer…' : 'Live preview · this browser cannot ray-trace');
     if (!this.photo.supported()) return;
     await new Promise((r) => setTimeout(r, 60)); if (tok !== this._tok || this.mode !== 'detail') return;
     try {
       const Q = SC_QUALITY[this.quality];
       await this.photo.start(this.cam, D.mood, { bounces: Q.bounces, tiles: A.touch ? 3 : 2, textureSize: A.touch ? 512 : 1024, onProgress: (t) => this.badge('Live preview · ' + t) });
+      this.photo.sceneKey = D.id + '|' + D.mood; // record what was uploaded even if the user moved on (so it can be re-used)
       if (tok !== this._tok || this.mode !== 'detail') return;
-      this.photo.target = Q.samples * (D.mood === 'dusk' ? 2 : 1); this.wantPT = true; // lamp-lit scenes converge more slowly this.badge('Ray tracing · compiling shaders…');
+      this._stored = false; this._lastN = -1;
+      this.photo.target = Q.samples * (D.mood === 'dusk' ? 2 : 1); // lamp-lit scenes converge more slowly
+      this.wantPT = true; this.badge('Ray tracing · compiling shaders…');
     } catch (e) { console.error(e); this.badge("Couldn't start the ray tracer · " + (e.message || e), true); }
   }
-  badge(t, warn) { const b = $('#scBadge'); if (b) { b.textContent = t; b.classList.toggle('warn', !!warn); } }
+  /** Finished render → IndexedDB (and the gallery cover when this is the scheme's cover view). Runs in the frame that drew it. */
+  storeRender() {
+    this._stored = true; const cv = this.app.renderer.domElement, D = this.design, id = this.previewId, shot = this.shot;
+    const meta = { w: cv.width, h: cv.height, samples: this.photo.samples, quality: this.quality, mood: D.mood, date: Date.now() }, key = this.renderKey(id, shot);
+    cv.toBlob(async (blob) => {
+      if (!blob) return;
+      await IDB.put(key, { ...meta, blob }, 'renders');
+      if (shot === (D.cover || 'living')) { this.setCover(id, blob, 'photo'); IDB.put(this.coverKey(id, 'photo'), blob); }
+      try { if (navigator.storage?.persist && !(await navigator.storage.persisted())) navigator.storage.persist(); } catch { /* best effort */ }
+      if (this.previewId === id && this.shot === shot && this.mode === 'detail') this.badge(`Ray traced · ${meta.samples} samples · saved on this device`);
+    }, 'image/jpeg', 0.93);
+  }
+  async storageInfo() {
+    const el = $('#scStore'); if (!el) return;
+    const [rs, cs] = await Promise.all([IDB.all('renders'), IDB.all('covers')]);
+    if (!$('#scStore')) return;
+    const n = (rs || []).length, bytes = (rs || []).reduce((a, r) => a + (r.blob?.size || 0), 0) + (cs || []).reduce((a, b) => a + (b?.size || 0), 0);
+    el.textContent = rs === null ? 'This browser is not keeping renders (private mode or storage blocked).' : n ? `Saved renders on this device: ${n} view${n === 1 ? '' : 's'} + ${(cs || []).length} covers · ${(bytes / 1048576).toFixed(1)} MB` : `Saved renders on this device: ${(cs || []).length} covers. Finished views are kept here automatically.`;
+    $('#scClearAll').hidden = !(n || (cs || []).length);
+  }
   setShot(k) {
-    if (!SHOTS[k] || this.mode !== 'detail') return; this.shot = k; $$('#scShots button').forEach((b) => b.classList.toggle('on', b.dataset.shot === k));
+    if (!SHOTS[k] || this.mode !== 'detail') return; this.shot = k; $$('#scShots [data-shot]').forEach((b) => b.classList.toggle('on', b.dataset.shot === k));
     const s = A_size(this.app.renderer); this.shotCamera(k, s.x, s.y); this.setHash(`showcase/${this.previewId}/${k}`);
-    if (this.photo.ready && this.photo.scene && this.wantPT) { this.photo.pt.setCamera(this.cam); this.photo.exposureSet = false; this.app.renderer.toneMappingExposure = 1; } else this.rasterDirty = true;
+    this.showOrTrace();
   }
   step(dir) { const i = DESIGNS.findIndex((d) => d.id === this.previewId); const n = DESIGNS[(i + dir + DESIGNS.length) % DESIGNS.length]; this.openDesign(n.id, this.shot); }
   renderInfo() {
     const D = this.design, C = COLLECTIONS.find((c) => c.id === D.col), M = MOODS[D.mood];
     $('#scShots').innerHTML = SHOT_KEYS.map((k) => `<button data-shot="${k}" class="${k === this.shot ? 'on' : ''}">${esc(SHOTS[k].label)}</button>`).join('') +
-      `<span class="sc-q">${Object.entries(SC_QUALITY).map(([k, q]) => `<button data-q="${k}" class="${this.quality === k ? 'on' : ''}">${q.label}</button>`).join('')}</span><button class="sc-save" id="scSave" title="Save the current render as PNG">⤓ Save image</button>`;
+      `<span class="sc-q">${Object.entries(SC_QUALITY).map(([k, q]) => `<button data-q="${k}" class="${this.quality === k ? 'on' : ''}">${q.label}</button>`).join('')}</span><button class="sc-save" id="scRerender" title="Ray-trace this view again (replaces the saved render)" hidden>↻ Re-render</button><button class="sc-save" id="scSave" title="Download the current render">⤓ Save image</button>`;
     $$('#scShots [data-shot]').forEach((b) => b.onclick = () => this.setShot(b.dataset.shot));
-    $$('#scShots [data-q]').forEach((b) => b.onclick = () => { this.quality = b.dataset.q; $$('#scShots [data-q]').forEach((x) => x.classList.toggle('on', x === b)); this.startPhoto(); });
-    $('#scSave').onclick = () => { this.wantSave = true; }; // captured inside the next frame (the drawing buffer is not preserved)
+    $$('#scShots [data-q]').forEach((b) => b.onclick = () => { this.quality = b.dataset.q; $$('#scShots [data-q]').forEach((x) => x.classList.toggle('on', x === b)); this.showOrTrace(); });
+    $('#scRerender').onclick = () => this.showOrTrace(true);
+    $('#scSave').onclick = () => { if (this.cached) return this.downloadCached(); this.wantSave = true; }; // live canvas is captured inside the next frame (the drawing buffer is not preserved)
     $('#scInfo').innerHTML = `
       <p class="sc-kicker">${esc(C.name)} · ${D.no}</p>
       <h2>${esc(D.name)}</h2><p class="sc-tag">${esc(D.tagline)}</p>
@@ -242,6 +312,7 @@ class Showcase {
       <p class="sc-fine">Applying replaces your current design (one step, Ctrl+Z undoes it). Walking through keeps your design untouched.</p>`;
     $('#scApplyFull').onclick = () => this.apply('full'); $('#scApplyFin').onclick = () => this.apply('finishes'); $('#scWalk').onclick = () => this.explore();
   }
+  downloadCached() { Persistence.download(`${this.design.no.replace('/', '-')}-${this.design.id}-${this.shot}-${this.cached.samples}spp.jpg`, this.cached.blob); this.app.ui.toast('Image saved.'); }
   saveNow() {
     this.wantSave = false; const A = this.app;
     A.renderer.domElement.toBlob((b) => { if (b) Persistence.download(`${this.design.no.replace('/', '-')}-${this.design.id}-${this.shot}-${this.photo.samples || 0}spp.png`, b); A.ui.toast('Image saved.'); }, 'image/png');
@@ -266,7 +337,7 @@ class Showcase {
     A.ui.toast(kind === 'full' ? `“${D.name}” applied — Ctrl+Z to undo.` : `“${D.name}” finishes applied to your layout — Ctrl+Z to undo.`, false, 4500);
   }
   explore() {
-    const A = this.app, S = SHOTS[this.shot]; this.photo.stop(); this.wantPT = false; this.mode = 'explore';
+    const A = this.app, S = SHOTS[this.shot]; this.hideCached(); this._tok = (this._tok || 0) + 1; this.photo.stop(); this.wantPT = false; this.mode = 'explore';
     this.returnCanvas(); this.el.hidden = true; const ap = $('#app'); this._panels = [ap.classList.contains('left-collapsed'), ap.classList.contains('right-collapsed')];
     ap.classList.add('sc-exploring', 'left-collapsed', 'right-collapsed');
     A.renderer.toneMappingExposure = 1; A.renderer.setPixelRatio(this.prev?.pr ?? 1); A.camera.controls && (A.camera.controls.enabled = true);
@@ -297,10 +368,12 @@ class Showcase {
     if (!this.active || this.mode === 'explore') return false;
     const A = this.app;
     if (this.mode === 'detail') {
+      if (this.cached) return true; // a saved render is on screen: nothing to draw
       if (this.wantPT && this.photo.ready && this.photo.scene) {
         if (this.photo.samples < this.photo.target) {
           this.photo.sample(); const n = this.photo.samples;
-          if (n !== this._lastN) { this._lastN = n; this.badge(n < 1 ? 'Ray tracing · compiling shaders…' : `Ray traced · ${n} / ${this.photo.target} samples${n >= this.photo.target ? ' · done' : ''}`); }
+          if (n !== this._lastN) { this._lastN = n; this.badge(n < 1 ? 'Ray tracing · compiling shaders…' : `Ray traced · ${n} / ${this.photo.target} samples${n >= this.photo.target ? ' · saving…' : ''}`); }
+          if (n >= this.photo.target && !this._stored) this.storeRender();
           if (this.wantSave && n >= this.photo.target) this.saveNow();
         } else if (this.wantSave) { this.photo.pt.pausePathTracing = true; this.photo.pt.renderSample(); this.photo.pt.pausePathTracing = false; this.saveNow(); }
       } else { A.renderer.render(A.scene, this.cam); if (this.wantSave) this.saveNow(); }

@@ -165,5 +165,5 @@ class PhotoRenderer {
       this.meter = lavg;
     } catch (e) { console.warn('auto exposure failed', e); }
   }
-  stop() { if (this.pt) this.pt.reset(); this.scene = null; }
+  stop() { if (this.pt) this.pt.reset(); this.scene = null; this.sceneKey = null; }
 }

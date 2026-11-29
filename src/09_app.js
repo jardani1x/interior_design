@@ -71,7 +71,7 @@ class App {
     this.showcase = new Showcase(this); this.showcase.init();
     this.renderer.setAnimationLoop(() => this.frame());
     window.__app = this;
-    if (new URLSearchParams(location.search).has('debug')) window.__dbg = { CATALOG, Kit, B, makeItem, THREE, FLOOR_FINISHES, FURN_MATERIALS, G3, JCH, VCH, CHD, releaseGeo, geoCacheSize, DESIGNS, composeScheme, SHOTS, MOODS }; // R2.8
+    if (new URLSearchParams(location.search).has('debug')) window.__dbg = { CATALOG, Kit, B, makeItem, THREE, FLOOR_FINISHES, FURN_MATERIALS, G3, JCH, VCH, CHD, releaseGeo, geoCacheSize, DESIGNS, composeScheme, SHOTS, MOODS, get SC_QUALITY() { return SC_QUALITY; } }; // R2.8
   }
   resize(w, h) {
     if (w < 2 || h < 2) return;

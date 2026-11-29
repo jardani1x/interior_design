@@ -22,7 +22,8 @@ A single-file, browser-based 3D designer for an HDB 4-room flat (93 m², traced 
   - **Modern Luxe & Contemporary:** Calacatta Noir, Champagne Hour, Graphite Gallery, Ivory Suite, Midnight Walnut.
   - **Scandinavian & Resort Living:** Nordic Morning, Fjord Sage, Bali Teak, Coastal Linen, Tropical Modern.
 - Four photographed views per scheme: Living, TV wall, Dining & kitchen, Main bedroom.
-- Progressive path tracing on your GPU, with Draft and Final quality. Covers are developed once and cached in IndexedDB.
+- Progressive path tracing on your GPU, with Draft and Final quality.
+- **Every finished render is saved on your device** (IndexedDB), so a view you have rendered opens instantly next time. *↻ Re-render* traces it again; *Clear saved renders* is in the gallery.
 - **Apply full design** or **Apply finishes only** (keeps your layout). Each is one undo step. **Walk through it** previews without changing your design.
 - Deep links: `index.html#showcase/<scheme>/<view>`, e.g. `#showcase/bali/living`.
 
