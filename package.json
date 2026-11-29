@@ -1,0 +1,14 @@
+{
+  "name": "interior-design",
+  "private": true,
+  "description": "Interactive 3D designer and photoreal showcase for an HDB 4-room flat (single-file Three.js app).",
+  "scripts": {
+    "build": "bash build.sh",
+    "serve": "python3 -m http.server 8765"
+  },
+  "devDependencies": {
+    "three": "0.160.0",
+    "three-mesh-bvh": "0.7.8",
+    "three-gpu-pathtracer": "0.0.23"
+  }
+}
